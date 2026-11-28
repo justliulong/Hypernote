@@ -534,6 +534,10 @@ body[data-mode='preview'] #resizer-split { display: none; }
 body[data-mode='split'][data-split='bottom'] .pane-preview { border-top: 1px solid var(--border); }
 body[data-mode='split'][data-split='right'] .pane-preview { border-left: 1px solid var(--border); }
 
+/* 定位模式 / 滚动同步依赖编辑与预览同时可见，只在分屏时显示 */
+body:not([data-mode='split']) #btn-preview-jump,
+body:not([data-mode='split']) #btn-preview-sync { display: none; }
+
 /* ─── 编辑器 ─────────────────────────────────────────── */
 .editor-host {
   flex: 1;
@@ -909,6 +913,73 @@ body[data-mode='preview'] .welcome { display: none; }
   background: var(--bg-sidebar);
   border-top: 1px solid var(--border);
 }
+
+/* Git 面板等直接放在 .setting 行里的输入框（沿用 .field 的样式） */
+.setting input[type='text'],
+.setting input[type='password'] {
+  height: 30px;
+  padding: 0 var(--sp-4);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  background: var(--bg-input);
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--fs-md);
+  outline: none;
+  user-select: text;
+  transition: border-color var(--dur-fast), box-shadow var(--dur-fast);
+}
+.setting input[type='text']:focus,
+.setting input[type='password']:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.modal-body p.hint {
+  font-size: var(--fs-xs);
+  color: var(--text-faint);
+}
+
+/* ─── 预览页内查找栏 ────────────────────────────────── */
+.find-bar {
+  position: absolute;
+  top: 10px;
+  right: 14px;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-md);
+}
+.find-bar input {
+  width: 180px;
+  height: 26px;
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--bg-input);
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  outline: none;
+  user-select: text;
+  transition: border-color var(--dur-fast), box-shadow var(--dur-fast);
+}
+.find-bar input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.find-count {
+  min-width: 56px;
+  text-align: center;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.find-count.none { color: var(--danger); }
+.find-bar .icon-btn { width: 24px; height: 24px; }
+.find-bar .icon { width: 14px; height: 14px; }
 
 .field { margin-bottom: var(--sp-5); }
 .field:last-child { margin-bottom: 0; }

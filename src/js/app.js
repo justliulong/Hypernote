@@ -22,6 +22,7 @@ const App = {
     splitRatio: 0.5,
     trashInsteadOfDelete: true,
     pasteImageDir: 'assets',
+    gitAutoSync: false,
     aiProtocol: 'openai',
     aiBaseUrl: '',
     aiApiKey: '',
@@ -57,6 +58,7 @@ const App = {
         splitRatio: p.splitRatio || this.prefs.splitRatio,
         trashInsteadOfDelete: p.trashInsteadOfDelete ?? this.prefs.trashInsteadOfDelete,
         pasteImageDir: p.pasteImageDir || this.prefs.pasteImageDir,
+        gitAutoSync: p.gitAutoSync ?? this.prefs.gitAutoSync,
         aiProtocol: p.aiProtocol === 'anthropic' ? 'anthropic' : (p.aiProtocol || this.prefs.aiProtocol),
         aiBaseUrl: p.aiBaseUrl ?? this.prefs.aiBaseUrl,
         aiApiKey: p.aiApiKey ?? this.prefs.aiApiKey,
@@ -247,6 +249,7 @@ const App = {
     $('#btn-new-folder').addEventListener('click', () => this.createFolder({}));
     $('#btn-refresh').addEventListener('click', () => this.refreshVault());
     $('#btn-search').addEventListener('click', () => Search.toggle());
+    $('#btn-git')?.addEventListener('click', () => this.showGit());
     $('#btn-collapse-all').addEventListener('click', () => {
       const allOpen = $$('.tree-row.folder.open', FileTree.container).length > 0;
       allOpen ? FileTree.collapseAll() : FileTree.expandAll();
@@ -312,6 +315,7 @@ const App = {
       { label: '导出：PDF', icon: 'file-output', disabled: !hasFile, onSelect: () => this.exportPdfNote() },
       { separator: true },
       { type: 'label', label: '工具' },
+      { label: 'Git 同步…', icon: 'git', disabled: !hasVault, onSelect: () => this.showGit() },
       { label: 'AI 助手…', icon: 'sparkles', hint: 'Ctrl+I', onSelect: () => AI.toggle() },
       { label: '插入组件…', icon: 'plus', disabled: !hasFile, onSelect: () => Templates.open() },
       { label: '快速打开笔记…', icon: 'search', hint: 'Ctrl+P', disabled: !hasVault, onSelect: () => this.openQuickOpen() },
@@ -445,12 +449,19 @@ const App = {
   },
 
   /* ═══ 打开 / 激活文件 ════════════════════════════════ */
-  async openFile(rel, { line = null, endLine = null } = {}) {
+  /**
+   * 打开一篇笔记。keepPreview 为 true 时（如仅预览模式下的搜索定位），
+   * 不切回分屏，而是直接把预览滚动到目标行。
+   */
+  async openFile(rel, { line = null, endLine = null, keepPreview = false } = {}) {
     if (!rel) return;
 
     if (Tabs.has(rel)) {
       Tabs.setActive(rel);
-      if (line) Editor.revealLine(line, endLine);
+      if (line) {
+        if (keepPreview && this.mode === 'preview') Preview.scrollToLine(line);
+        else Editor.revealLine(line, endLine);
+      }
       return;
     }
 
@@ -466,8 +477,11 @@ const App = {
 
     const wasMaximized = this.mode === 'preview';
     await Tabs.add(rel);
-    if (wasMaximized) this.setMode('split');
-    if (line) setTimeout(() => Editor.revealLine(line, endLine), 80);
+    if (wasMaximized && !keepPreview) this.setMode('split');
+    if (line) {
+      if (keepPreview && this.mode === 'preview') setTimeout(() => Preview.scrollToLine(line), 300);
+      else setTimeout(() => Editor.revealLine(line, endLine), 80);
+    }
   },
 
   /** 标签激活后的联动（由 Tabs.setActive 调用） */
@@ -575,6 +589,8 @@ const App = {
     this.syncSavedState(rel, content);
     // 关闭实时预览时，保存后才刷新预览
     if (!this.prefs.livePreview && rel === Preview.target) Preview.update();
+    // Git 自动备份（开启后保存即触发，延迟合并成一串编辑的一次提交）
+    this.scheduleGitBackup();
     if (!silent) Toast.ok(`已保存 ${PathUtil.base(rel)}`, { timeout: 1400 });
     Status.setMessage(`已保存 ${PathUtil.base(rel)}`);
     return true;
@@ -663,13 +679,25 @@ const App = {
     if (!rel) { Toast.warn('先打开一篇笔记'); return; }
     const text = Editor.getValue(rel) || '';
     const items = [];
+    const isMd = PathUtil.ext(rel) === 'md';
     text.split('\n').forEach((line, i) => {
+      if (isMd) {
+        // Markdown 标题：# ~ ######
+        const m = line.match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
+        if (!m) return;
+        const plain = m[2].replace(/[*_`~]/g, '').trim();
+        if (plain) items.push({ level: m[1].length, text: plain, line: i + 1 });
+        return;
+      }
       const m = line.match(/^\s*<h([1-6])(?:\s[^>]*)?>([\s\S]*?)<\/h\1>\s*$/i);
       if (!m) return;
       const plain = m[2].replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
       if (plain) items.push({ level: Number(m[1]), text: plain, line: i + 1 });
     });
-    if (!items.length) { Toast.info('这篇笔记里没有 <h1>–<h6> 标题'); return; }
+    if (!items.length) {
+      Toast.info(isMd ? '这篇笔记里没有 # 标题' : '这篇笔记里没有 <h1>–<h6> 标题');
+      return;
+    }
 
     Modal.open({
       title: `大纲 — ${PathUtil.base(rel)}`,
@@ -678,7 +706,12 @@ const App = {
       body: el('div', { class: 'modal-list' }, items.map((it) => el('div', {
         class: 'list-row',
         style: `padding-left:${(it.level - 1) * 18 + 8}px`,
-        onclick: () => { Modal.closeTop(); Editor.revealLine(it.line); },
+        onclick: () => {
+          Modal.closeTop();
+          // 仅预览模式下直接滚动预览到标题位置
+          if (this.mode === 'preview') Preview.scrollToLine(it.line);
+          else Editor.revealLine(it.line);
+        },
       }, [
         el('span', { class: 'list-badge', text: `H${it.level}` }),
         el('span', { class: 'list-text', text: it.text }),
@@ -720,7 +753,7 @@ const App = {
     body.replaceChildren(el('div', { class: 'modal-list' }, links.map((l) => el('div', {
       class: 'list-row',
       title: l.path,
-      onclick: () => { Modal.closeTop(); this.openFile(l.path, { line: l.lines[0] }); },
+      onclick: () => { Modal.closeTop(); this.openFile(l.path, { line: l.lines[0], keepPreview: this.mode === 'preview' }); },
     }, [
       Icons.el('file-code'),
       el('span', { class: 'list-text', text: l.name }),
@@ -790,6 +823,221 @@ const App = {
     if (rel === Preview.target) Preview.refresh();
     Modal.closeTop();
     Toast.ok(`已恢复到 ${fmtStamp(ts)}`);
+  },
+
+  /* ═══ Git 同步 ═══════════════════════════════════════ */
+  /** Git 同步面板：仓库状态、提交、推送、拉取、远程配置、自动备份 */
+  async showGit() {
+    if (!this.vaultPath) { Toast.warn('先打开一个笔记文件夹'); return; }
+
+    const entry = Modal.open({
+      title: 'Git 同步',
+      icon: 'git',
+      width: 600,
+      body: el('div', { class: 'palette-empty', text: '读取仓库状态…' }),
+      footer: [el('button', { class: 'btn btn-primary', text: '关闭', onclick: () => Modal.closeTop() })],
+    });
+    const body = entry.modal.querySelector('.modal-body');
+    const res = await window.notesAPI.gitStatus();
+
+    // git 命令不存在
+    if (!res.success || res.gitMissing) {
+      body.replaceChildren(el('div', { class: 'palette-empty' }, [
+        Icons.el('alert-triangle', 'icon icon-lg'),
+        el('p', { text: '没有找到 git 命令。' }),
+        el('p', { class: 'hint', text: '请先安装 Git（https://git-scm.com），然后重启 Hypernote。' }),
+      ]));
+      return;
+    }
+
+    // 还不是仓库：初始化入口
+    if (!res.isRepo) {
+      body.replaceChildren(el('div', { class: 'palette-empty' }, [
+        Icons.el('git', 'icon icon-lg'),
+        el('p', { text: '当前笔记文件夹还不是 Git 仓库。' }),
+        el('p', { class: 'hint', text: '初始化后即可提交、推送、拉取 —— 配上远程仓库（GitHub / Gitee / 自建）就能远程备份、多端同步。' }),
+        el('button', {
+          class: 'btn btn-primary',
+          text: '初始化 Git 仓库',
+          onclick: async (e) => {
+            e.currentTarget.disabled = true;
+            const r = await window.notesAPI.gitInit();
+            if (!r.success) { Toast.error(`初始化失败：${r.error}`); e.currentTarget.disabled = false; return; }
+            Toast.ok('已初始化 Git 仓库');
+            Modal.closeTop();
+            this.showGit();
+          },
+        }),
+      ]));
+      return;
+    }
+
+    /* ── 摘要行 ── */
+    const stateText = [];
+    stateText.push(`分支 ${res.branch}`);
+    if (res.remote) {
+      if (res.ahead) stateText.push(`本地领先 ${res.ahead} 个提交`);
+      if (res.behind) stateText.push(`落后远程 ${res.behind} 个提交`);
+      if (!res.ahead && !res.behind) stateText.push('与远程一致');
+    } else {
+      stateText.push('未配置远程仓库');
+    }
+    const summary = el('div', { class: 'setting-info', style: 'margin-bottom:12px' }, [
+      el('b', {}, [
+        Icons.el('git', 'icon icon-sm'),
+        ` ${res.branch}`,
+      ]),
+      el('span', { text: stateText.join(' · ') }),
+    ]);
+
+    /* ── 改动列表 ── */
+    const STATUS_LABEL = { M: '改', A: '增', D: '删', R: '移', C: '复', U: '冲', '??': '新' };
+    const changesNode = el('div', { class: 'modal-list', style: 'max-height:200px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:4px 0' });
+    if (res.changes.length) {
+      for (const c of res.changes.slice(0, 80)) {
+        changesNode.appendChild(el('div', { class: 'list-row', title: c.path }, [
+          el('span', { class: 'list-badge', text: STATUS_LABEL[c.status] || c.status }),
+          el('span', { class: 'list-text mono', text: c.path }),
+        ]));
+      }
+      if (res.changes.length > 80) {
+        changesNode.appendChild(el('div', { class: 'list-row' }, [
+          el('span', { class: 'hint', text: `… 还有 ${res.changes.length - 80} 个改动` }),
+        ]));
+      }
+    } else {
+      changesNode.appendChild(el('div', { class: 'list-row' }, [
+        el('span', { class: 'hint', text: '没有未提交的改动' }),
+      ]));
+    }
+
+    /* ── 提交 / 推送 / 拉取 ── */
+    const msgInput = el('input', {
+      type: 'text', spellcheck: 'false', placeholder: '提交说明（留空则用「同步笔记」）', style: 'flex:1',
+      onkeydown: (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') { e.preventDefault(); doCommit(false); }
+        else if (e.key === 'Escape') { e.preventDefault(); Modal.closeTop(); }
+      },
+    });
+    const commitBtn = el('button', { class: 'btn btn-primary btn-sm', text: '提交' });
+    const commitPushBtn = el('button', { class: 'btn btn-ghost btn-sm', text: '提交并推送' });
+    const pullBtn = el('button', { class: 'btn btn-ghost btn-sm', text: '拉取远程' });
+    // doCommit 在下方才定义，这里的 Enter 处理用函数引用包裹避免时序问题
+
+    const doCommit = async (alsoPush) => {
+      commitBtn.disabled = true;
+      commitPushBtn.disabled = true;
+      const r = await window.notesAPI.gitCommit(msgInput.value);
+      if (!r.success) { Toast.error(`提交失败：${r.error}`); commitBtn.disabled = commitPushBtn.disabled = false; return; }
+      if (r.nothing) {
+        Toast.info('没有需要提交的改动');
+        commitBtn.disabled = commitPushBtn.disabled = false;
+        if (alsoPush) doPush();
+        return;
+      }
+      Toast.ok('已提交');
+      if (alsoPush) { doPush(); return; }
+      Modal.closeTop();
+      this.showGit();
+    };
+
+    const doPush = async () => {
+      commitPushBtn.disabled = true;
+      Status.setMessage('Git：正在推送…');
+      const r = await window.notesAPI.gitPush();
+      commitPushBtn.disabled = false;
+      if (!r.success) { Toast.error(`推送失败：${r.error}`, { timeout: 8000 }); return; }
+      Toast.ok('已推送到远程');
+      Status.setMessage('Git：已推送');
+      Modal.closeTop();
+      this.showGit();
+    };
+
+    commitBtn.addEventListener('click', () => doCommit(false));
+    commitPushBtn.addEventListener('click', () => doCommit(true));
+    pullBtn.addEventListener('click', async () => {
+      pullBtn.disabled = true;
+      pullBtn.textContent = '拉取中…';
+      const r = await window.notesAPI.gitPull();
+      pullBtn.disabled = false;
+      pullBtn.textContent = '拉取远程';
+      if (!r.success) { Toast.error(`拉取失败：${r.error}`, { timeout: 8000 }); return; }
+      Toast.ok('已拉取远程更新');
+      Status.setMessage('Git：已拉取');
+      await this.refreshVault({ silent: true });
+      Modal.closeTop();
+      this.showGit();
+    });
+
+    /* ── 远程仓库配置 ── */
+    const remoteInput = el('input', {
+      type: 'text', spellcheck: 'false', value: res.remote || '',
+      placeholder: 'https://github.com/you/notes.git 或 git@github.com:you/notes.git', style: 'flex:1',
+    });
+    const remoteSaveBtn = el('button', { class: 'btn btn-ghost btn-sm', text: '保存' });
+    remoteSaveBtn.addEventListener('click', async () => {
+      const r = await window.notesAPI.gitSetRemote(remoteInput.value);
+      if (!r.success) { Toast.error(`保存失败：${r.error}`); return; }
+      Toast.ok('远程地址已保存');
+      Modal.closeTop();
+      this.showGit();
+    });
+
+    /* ── 自动备份开关 ── */
+    const autoSwitch = el('button', { class: 'switch', role: 'switch', 'aria-checked': String(!!this.prefs.gitAutoSync) });
+    autoSwitch.addEventListener('click', async () => {
+      const next = autoSwitch.getAttribute('aria-checked') !== 'true';
+      autoSwitch.setAttribute('aria-checked', String(next));
+      this.prefs.gitAutoSync = next;
+      await window.notesAPI.setPref('gitAutoSync', next);
+      if (next) Toast.info('已开启自动备份：每次保存后自动提交并推送', { timeout: 3000 });
+    });
+
+    body.replaceChildren(
+      summary,
+      changesNode,
+      el('div', { class: 'setting', style: 'margin-top:12px' }, [msgInput, commitBtn, commitPushBtn, pullBtn]),
+      el('div', { class: 'setting' }, [
+        el('div', { class: 'setting-info' }, [el('b', { text: '远程仓库（origin）' }), el('span', { text: '推送到这里就完成了云备份' })]),
+      ]),
+      el('div', { class: 'setting' }, [remoteInput, remoteSaveBtn]),
+      el('div', { class: 'setting' }, [
+        el('div', { class: 'setting-info' }, [
+          el('b', { text: '自动备份' }),
+          el('span', { text: '保存后自动提交并推送到远程（多端同步建议开启）' }),
+        ]),
+        autoSwitch,
+      ]),
+      el('p', {
+        class: 'hint',
+        style: 'margin-top:8px;line-height:1.6',
+        text: '提示：HTTPS 远程需要认证时，请先在终端推送一次保存凭据；SSH 远程需配置好密钥。拉取使用 --rebase --autostash，本地未提交的改动不会被覆盖。',
+      }),
+    );
+  },
+
+  /** 自动备份调度：保存后延迟几秒，把这一串编辑合并成一次提交 */
+  scheduleGitBackup() {
+    if (!this.prefs.gitAutoSync || !this.vaultPath) return;
+    clearTimeout(this._gitBackupTimer);
+    this._gitBackupTimer = setTimeout(async () => {
+      const res = await window.notesAPI.gitAutoBackup();
+      if (res.success && res.committed) {
+        this._gitAutoWarned = false;
+        Status.setMessage(res.pushed ? `Git：已自动备份并推送（${res.branch}）` : `Git：已自动提交（${res.branch}）`);
+      } else if (res.success && res.pushed) {
+        Status.setMessage('Git：已推送远程更新');
+      } else if (!res.success && res.error && res.error !== 'not-repo') {
+        if (!this._gitAutoWarned) {
+          this._gitAutoWarned = true;
+          Toast.warn(`Git 自动备份失败：${res.error}`, {
+            timeout: 9000,
+            action: { label: '打开 Git 面板', onClick: () => this.showGit() },
+          });
+        }
+      }
+    }, 5000);
   },
 
   /* ═══ 导出 ═══════════════════════════════════════════ */
@@ -1249,6 +1497,7 @@ const App = {
         mkSwitch('syncScroll', '滚动同步', '分屏时编辑器和预览一起滚动',
           (v) => { Preview.syncScroll = v; Preview.updateControls(); }),
         mkSwitch('autoSave', '自动保存', '停止输入 1.5 秒后自动写入磁盘'),
+        mkSwitch('gitAutoSync', 'Git 自动备份', '保存后自动提交并推送到远程仓库（需先在「Git 同步」面板初始化仓库并配置远程地址）'),
         mkSwitch('trashInsteadOfDelete', '删除进回收站', '删除的文件移入系统回收站，而不是直接删除（关闭后删除不可恢复）'),
         mkText('pasteImageDir', '图片粘贴目录', '粘贴截图时，相对当前笔记保存的文件夹名', {
           validate: (v) => (/[\\/:*?"<>|]/.test(v) ? '文件夹名不能包含 \\ / : 等字符' : null),
@@ -1269,8 +1518,9 @@ const App = {
               fontSize: 13.5, tabSize: 2, wordWrap: false, minimap: false,
               livePreview: true, autoSave: false, syncScroll: true,
               trashInsteadOfDelete: true, pasteImageDir: 'assets',
+              gitAutoSync: false,
             });
-            for (const k of ['fontSize', 'tabSize', 'wordWrap', 'minimap', 'livePreview', 'autoSave', 'syncScroll', 'trashInsteadOfDelete', 'pasteImageDir']) {
+            for (const k of ['fontSize', 'tabSize', 'wordWrap', 'minimap', 'livePreview', 'autoSave', 'syncScroll', 'trashInsteadOfDelete', 'pasteImageDir', 'gitAutoSync']) {
               await window.notesAPI.setPref(k, this.prefs[k]);
             }
             Preview.syncScroll = true;
@@ -1336,6 +1586,7 @@ const App = {
       { label: '保存', icon: 'save', hint: 'Ctrl+S', disabled: !hasFile, run: () => this.saveActive() },
       { label: '全部保存', icon: 'save', hint: 'Ctrl+Alt+S', run: () => this.saveAll() },
       { label: '查找全部', icon: 'search', hint: 'Ctrl+Shift+F', disabled: !hasVault, run: () => Search.toggle(true) },
+      { label: 'Git 同步…', icon: 'git', disabled: !hasVault, run: () => this.showGit() },
       { label: '刷新文件列表', icon: 'refresh', hint: 'F5', disabled: !hasVault, run: () => this.refreshVault() },
       { separator: true },
       { label: '大纲：当前笔记', icon: 'list', disabled: !hasFile, run: () => this.showOutline() },
@@ -1398,6 +1649,15 @@ const App = {
       if (Key.match(e, 'Ctrl+P')) { e.preventDefault(); this.openQuickOpen(); return; }
       if (Key.match(e, 'Ctrl+Shift+P')) { e.preventDefault(); this.openPalette(); return; }
       if (Key.match(e, 'Ctrl+I')) { e.preventDefault(); AI.toggle(); return; }
+      if (Key.match(e, 'Ctrl+F')) {
+        // 仅预览模式、或焦点在预览区（含 iframe 内）时：查找预览页面内容；
+        // 其他情况不拦截，交给编辑器自带的查找。
+        const inPreview = App.mode === 'preview'
+          || !!document.activeElement?.closest?.('.pane-preview')
+          || document.activeElement === $('#preview-frame');
+        if (inPreview) { e.preventDefault(); Preview.openFind(); }
+        return;
+      }
       if (Key.match(e, 'Ctrl+Shift+F')) { e.preventDefault(); Search.toggle(); return; }
       if (Key.match(e, 'Ctrl+O')) { e.preventDefault(); this.openVault(); return; }
       if (Key.match(e, 'Ctrl+Shift+N')) { e.preventDefault(); this.createFolder({}); return; }

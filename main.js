@@ -6,10 +6,12 @@
    ═══════════════════════════════════════════════════════ */
 
 const { app, BrowserWindow, ipcMain, dialog, Menu, shell, protocol, session, net, nativeTheme } = require('electron');
+const { execFile } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
 const { annotateHtml } = require('./src/source-map');
+const { marked, Lexer } = require('marked');
 
 // ─── 全局状态 ───────────────────────────────────────────
 let mainWindow = null;
@@ -120,11 +122,79 @@ const PREVIEW_HELPER = `
     if (saved) requestAnimationFrame(function () { window.scrollTo(0, parseInt(saved, 10) || 0); });
   } catch (e) {}
 
+  /* ── 1.5 预览页内查找（宿主的查找栏走这里） ────────── */
+  // 导航用原生 window.find（自带滚动与选中），总数用纯文本扫描。
+  // 注意：本段代码位于模板字符串内，反斜杠 n 之类的转义序列会被求值，
+  // 所以这里用 NL 变量表示换行，字符串里不要直接写转义序列。
+  var NL = String.fromCharCode(10);
+  var findQ = null;
+  var findTotal = 0;
+  var findPos = 0;
+
+  function findCountMatches(q, caseSensitive) {
+    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null, false);
+    var hay = '';
+    var node;
+    while ((node = walker.nextNode())) {
+      if (!node.nodeValue) continue;
+      var p = node.parentElement;
+      if (p && (p.tagName === 'SCRIPT' || p.tagName === 'STYLE')) continue;
+      hay += node.nodeValue + NL;
+    }
+    if (!caseSensitive) { hay = hay.toLowerCase(); q = q.toLowerCase(); }
+    var total = 0;
+    var idx = q ? hay.indexOf(q) : -1;
+    while (idx !== -1) {
+      total++;
+      idx = hay.indexOf(q, idx + Math.max(q.length, 1));
+    }
+    return total;
+  }
+
+  function findClearSelection() {
+    try {
+      var s = window.getSelection();
+      if (s && s.removeAllRanges) s.removeAllRanges();
+    } catch (e) {}
+  }
+
+  function handleFind(data) {
+    var q = String(data.query || '');
+    if (!q) {
+      findClearSelection();
+      findQ = null; findTotal = 0; findPos = 0;
+      post({ type: 'find-result', count: 0, index: 0, sy: window.scrollY });
+      return;
+    }
+    if (data.reset) {
+      findClearSelection();
+      findQ = null; findPos = 0;
+    }
+    var found = false;
+    try {
+      found = window.find(q, !!data.caseSensitive, !!data.backward, true, false, false, false);
+    } catch (e) { found = false; }
+    if (q !== findQ) {
+      // 新查询：重算总数，定位到的就是第一处
+      findQ = q;
+      findTotal = findCountMatches(q, !!data.caseSensitive);
+      findPos = found ? 1 : 0;
+    } else if (found) {
+      findPos += data.backward ? -1 : 1;
+      if (findPos > findTotal) findPos = 1;
+      if (findPos < 1) findPos = findTotal;
+    }
+    post({ type: 'find-result', count: findTotal, index: findPos, found: found, sy: window.scrollY });
+  }
+
   /* ── 2. 源码行号 ↔ 滚动位置 ─────────────────────── */
   // 用注入了 data-notes-line 的元素当锚点，在相邻锚点之间线性插值，
   // 这样源码和预览长度不一致时也能平滑对应。
   var anchors = [];
   var anchorsAt = 0;
+  // 切换布局 / 拖动分隔条会改变 iframe 宽度，锚点的 y 坐标必须重算，
+  // 否则搜索定位与滚动同步会按旧宽度换算，滚过头或滚不够。
+  window.addEventListener('resize', function () { anchorsAt = 0; });
   var suppressUntil = 0;
   var lastReport = 0;
   var lastLine = -1;
@@ -342,6 +412,12 @@ const PREVIEW_HELPER = `
       flashLine(data.line);
     } else if (data.type === 'cursor-line') {
       markCursor(data.line);
+    } else if (data.type === 'find') {
+      handleFind(data);
+    } else if (data.type === 'find-clear') {
+      findClearSelection();
+      findQ = null; findTotal = 0; findPos = 0;
+      post({ type: 'find-result', count: 0, index: 0, sy: window.scrollY });
     }
   });
 
@@ -366,6 +442,15 @@ const PREVIEW_HELPER = `
     }
   }, true);
 
+  /* ── 5.5 用户在页面里按 Ctrl+F → 请宿主打开查找栏 ── */
+  document.addEventListener('keydown', function (ev) {
+    if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && (ev.key === 'f' || ev.key === 'F')) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      post({ type: 'request-find' });
+    }
+  }, true);
+
   /* ── 6. 把内容高度报给宿主，便于自适应 ────────────── */
   try {
     if (window.ResizeObserver) {
@@ -381,6 +466,87 @@ function injectHelper(html) {
   const idx = html.toLowerCase().lastIndexOf('</body>');
   if (idx === -1) return html + PREVIEW_HELPER;
   return html.slice(0, idx) + PREVIEW_HELPER + html.slice(idx);
+}
+
+// ─── Markdown 渲染 ──────────────────────────────────────
+// .md 笔记走和 .html 同一条预览管线：转换成带 data-notes-line 标注的
+// HTML（逐块标注，行号对应 Markdown 源文件），定位 / 滚动同步 /
+// 页内查找 / 大纲全部照常工作。只影响预览流，不写回磁盘。
+
+const MD_CSS = `
+  html { color-scheme: light; }
+  body { font-family: system-ui, -apple-system, 'Segoe UI', 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+         max-width: 760px; margin: 40px auto; padding: 0 24px; color: #1f2328; line-height: 1.75; }
+  h1, h2, h3, h4, h5, h6 { color: #111827; line-height: 1.35; margin: 1.6em 0 0.6em; }
+  h1 { font-size: 1.9em; border-bottom: 2px solid #89b4fa; padding-bottom: 8px; margin-top: 0.4em; }
+  h2 { font-size: 1.45em; border-bottom: 1px solid #e3e6ee; padding-bottom: 5px; }
+  p { margin: 0.7em 0; }
+  a { color: #1e66f5; }
+  img { max-width: 100%; border-radius: 8px; }
+  code { background: #f0f1f5; border: 1px solid #e8eaf0; padding: 1.5px 6px; border-radius: 4px;
+         font-family: 'JetBrains Mono', 'Fira Code', Consolas, monospace; font-size: 0.88em; }
+  pre { background: #f6f7f9; border: 1px solid #e3e6ee; border-radius: 10px; padding: 14px 16px; overflow-x: auto; }
+  pre code { background: none; border: none; padding: 0; }
+  blockquote { border-left: 3px solid #89b4fa; background: #f4f7fe; margin: 1em 0; padding: 8px 16px;
+               border-radius: 0 8px 8px 0; color: #334155; }
+  blockquote p { margin: 0.3em 0; }
+  table { border-collapse: collapse; width: 100%; margin: 1em 0; font-size: 0.92em; }
+  th, td { border: 1px solid #e3e6ee; padding: 7px 12px; text-align: left; }
+  th { background: #f1f5f9; font-weight: 600; }
+  tr:nth-child(even) td { background: #fafbfd; }
+  hr { border: none; border-top: 1px solid #e3e6ee; margin: 2em 0; }
+  ul, ol { padding-left: 1.6em; }
+  li { margin: 0.25em 0; }
+  input[type='checkbox'] { accent-color: #1e66f5; margin-right: 4px; }
+`;
+
+function escapeMdText(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/** Markdown → 带 data-notes-line 标注的正文 HTML（行号对应 md 源文件） */
+function markdownToAnnotatedHtml(md) {
+  const countLf = (s) => (s.match(/\n/g) || []).length;
+  const out = [];
+  try {
+    const tokens = marked.lexer(md);
+    let offset = 0;
+    for (const tok of tokens) {
+      const startLine = countLf(md.slice(0, offset)) + 1;
+      offset += tok.raw.length;
+      if (tok.type === 'space') continue;
+      let block;
+      try {
+        block = marked.parser([tok]);
+      } catch {
+        block = '<p>' + escapeMdText(tok.raw || '') + '</p>';
+      }
+      // 把行号属性插进第一个开始标签（列表 / 表格 / 标题等都是单顶层元素）
+      block = block.replace(/^<([a-zA-Z][^\s>/]*)/, `<$1 data-notes-line="${startLine}"`);
+      out.push(block);
+    }
+  } catch (err) {
+    // 解析失败时退回纯文本展示，不让预览黑掉
+    return '<pre>' + escapeMdText(md) + '</pre>';
+  }
+  return out.join('\n');
+}
+
+/** .md 笔记 → 完整预览页（带 base，相对图片 / 链接按笔记所在目录解析） */
+function renderMarkdownNote(rel, md) {
+  const dir = path.dirname(rel) === '.' ? '' : path.dirname(rel);
+  const baseHref = 'notes://vault/' + (dir ? dir.split('/').map(encodeURIComponent).join('/') + '/' : '');
+  return `<!doctype html>\n<html><head><meta charset="utf-8"><base href="${baseHref}">` +
+         `<style>${MD_CSS}</style></head><body>\n` +
+         markdownToAnnotatedHtml(md) +
+         `\n</body></html>`;
+}
+
+/** 预览内容统一出口：html / md 各走各的转换，其余原样 */
+function noteBodyFor(rel, content) {
+  if (/\.html?$/i.test(rel)) return injectHelper(annotateHtml(content));
+  if (/\.md$/i.test(rel)) return injectHelper(renderMarkdownNote(rel, content));
+  return content;
 }
 
 // 解析 notes:// 请求 → vault 内的绝对路径（含越界防护）
@@ -408,21 +574,20 @@ function registerProtocol() {
 
     // 正在预览的文件 → 返回内存中的实时缓冲（含未保存修改）
     if (state.liveFile && hit.rel === state.liveFile && state.liveContent !== null) {
-      const isHtml = /\.html?$/i.test(hit.rel);
-      // 注入 data-notes-line 属性，让预览里的元素能反查到源码行号
-      const body = isHtml ? injectHelper(annotateHtml(state.liveContent)) : state.liveContent;
+      // html / md 都注入 data-notes-line 标注与 helper，预览里能反查源码行号
+      const body = noteBodyFor(hit.rel, state.liveContent);
       return new Response(body, {
-        headers: { 'Content-Type': mimeOf(hit.rel), 'Cache-Control': 'no-store' },
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
       });
     }
 
     // 其余路径（图片、CSS、子页面…）→ 直接读磁盘
     try {
-      const isHtml = /\.html?$/i.test(hit.rel);
-      if (isHtml) {
+      const textLike = /\.(html?|md)$/i.test(hit.rel);
+      if (textLike) {
         const text = await fsp.readFile(hit.abs, 'utf-8');
-        return new Response(injectHelper(annotateHtml(text)), {
-          headers: { 'Content-Type': mimeOf(hit.rel), 'Cache-Control': 'no-store' },
+        return new Response(noteBodyFor(hit.rel, text), {
+          headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
         });
       }
       const buf = await fsp.readFile(hit.abs);
@@ -914,6 +1079,197 @@ handle('export:pdf', async (rel) => {
   } finally {
     win.destroy();
   }
+});
+
+// ─── Git 同步 ───────────────────────────────────────────
+// 笔记库本身就是一个普通文件夹，直接把它映射成 Git 仓库即可实现
+// 远程备份与多端同步（类似 Obsidian 的 git 插件）。所有 git 命令
+// 都由主进程代跑：禁用终端交互提示，认证失败时给出明确原因而不是卡死。
+
+const GIT_TIMEOUT = 30000;
+const GIT_NET_TIMEOUT = 120000;
+
+// 禁止 git 弹终端提示要账号密码 —— 要么凭据助手已存好，要么直接失败并告知原因
+function gitEnv() {
+  return { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never', LC_ALL: 'C' };
+}
+
+function gitRun(args, { timeout = GIT_TIMEOUT } = {}) {
+  if (!state.vault) return Promise.resolve({ code: -1, stdout: '', stderr: '未打开笔记库' });
+  return new Promise((resolve) => {
+    execFile('git', args, {
+      cwd: state.vault,
+      timeout,
+      maxBuffer: 16 * 1024 * 1024,
+      env: gitEnv(),
+      windowsHide: true,
+    }, (err, stdout, stderr) => {
+      resolve({
+        code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+        stdout: String(stdout || ''),
+        stderr: String(stderr || (err && err.message) || ''),
+      });
+    });
+  });
+}
+
+/** 把 git 报错整理成用户能看懂的短消息 */
+function gitErrText(stderr) {
+  const text = String(stderr || '');
+  if (/could not read (Username|Password)/i.test(text)) {
+    return '远程仓库需要认证。HTTPS 地址请先在终端执行一次 git push 保存凭据（或配置 credential.helper），或改用 SSH 地址；SSH 地址需要已配置好密钥。';
+  }
+  if (/Permission denied \(publickey\)/i.test(text)) {
+    return 'SSH 认证失败：请确认已把公钥添加到远程平台，并且 ssh -T git@github.com 等命令能通过。';
+  }
+  if (/does not appear to be a git repository|not found/i.test(text)) {
+    return '找不到远程仓库：请检查远程地址是否正确，以及是否有访问权限。';
+  }
+  if (/non-fast-forward|rejected/i.test(text)) {
+    return '推送被拒绝：远程有你本地没有的提交，先「拉取」合并后再推送。';
+  }
+  if (/Please tell me who you are/i.test(text)) {
+    return '还没配置 Git 身份：请在终端执行 git config --global user.name / user.email。';
+  }
+  const lines = text.split('\n').map((s) => s.trim()).filter(Boolean);
+  return lines.slice(0, 6).join('\n') || 'git 命令执行失败';
+}
+
+async function gitStatus() {
+  const ver = await gitRun(['--version']);
+  if (ver.code !== 0) return { gitMissing: true };
+  const repo = await gitRun(['rev-parse', '--is-inside-work-tree']);
+  if (repo.code !== 0 || repo.stdout.trim() !== 'true') return { isRepo: false };
+
+  const [brRes, remote, count, porcelain] = await Promise.all([
+    gitRun(['rev-parse', '--abbrev-ref', 'HEAD']),
+    gitRun(['remote', 'get-url', 'origin']),
+    gitRun(['rev-list', '--left-right', '--count', '@{upstream}...HEAD']),
+    // 关闭路径转义，中文文件名在改动列表里才能正常显示
+    gitRun(['-c', 'core.quotepath=false', 'status', '--porcelain']),
+  ]);
+
+  const changes = porcelain.stdout.split('\n').filter(Boolean).map((l) => ({
+    status: l.slice(0, 2).trim() || '??',
+    path: l.slice(3).replace(/ -> .*/, ''),
+  }));
+
+  // 全新仓库还没提交时 abbrev-ref 只返回 HEAD，用 symbolic-ref 拿到真正的分支名
+  let branch = brRes.stdout.trim() || 'HEAD';
+  if (branch === 'HEAD') {
+    const sym = await gitRun(['symbolic-ref', '--short', 'HEAD']);
+    if (sym.code === 0 && sym.stdout.trim()) branch = sym.stdout.trim();
+  }
+
+  let ahead = 0;
+  let behind = 0;
+  let hasUpstream = false;
+  if (count.code === 0) {
+    const [b, a] = count.stdout.trim().split(/\s+/).map(Number);
+    if (Number.isFinite(a) && Number.isFinite(b)) { behind = b; ahead = a; hasUpstream = true; }
+  }
+
+  return {
+    isRepo: true,
+    branch,
+    remote: remote.code === 0 ? remote.stdout.trim() : '',
+    ahead,
+    behind,
+    hasUpstream,
+    changes,
+  };
+}
+
+async function gitCommit(message) {
+  const add = await gitRun(['add', '-A']);
+  if (add.code !== 0) return { success: false, error: gitErrText(add.stderr) };
+  const commit = await gitRun(['commit', '-m', String(message || '').trim() || '同步笔记']);
+  const out = commit.stdout + commit.stderr;
+  if (commit.code !== 0) {
+    if (/nothing to commit/.test(out)) return { success: true, nothing: true };
+    return { success: false, error: gitErrText(out) };
+  }
+  return { success: true };
+}
+
+async function gitPush(known = null) {
+  const st = known || await gitStatus();
+  // 首推：没有上游分支时直接建立跟踪，不依赖 git 的报错文案（中文/英文 locale 都可靠）
+  if (st.isRepo && st.remote && st.branch && st.branch !== 'HEAD' && !st.hasUpstream) {
+    const first = await gitRun(['push', '-u', 'origin', st.branch], { timeout: GIT_NET_TIMEOUT });
+    if (first.code !== 0) return { success: false, error: gitErrText(first.stderr) };
+    return { success: true };
+  }
+  let r = await gitRun(['push'], { timeout: GIT_NET_TIMEOUT });
+  if (r.code !== 0 && /no upstream|has no upstream|set-upstream|没有对应的上游/i.test(r.stderr)
+      && st.branch && st.branch !== 'HEAD') {
+    r = await gitRun(['push', '-u', 'origin', st.branch], { timeout: GIT_NET_TIMEOUT });
+  }
+  if (r.code !== 0) return { success: false, error: gitErrText(r.stderr) };
+  return { success: true };
+}
+
+handle('git:status', async () => ({ success: true, ...(await gitStatus()) }));
+
+handle('git:init', async () => {
+  if (!state.vault) return { success: false, error: '未打开笔记库' };
+  const r = await gitRun(['init']);
+  if (r.code !== 0) return { success: false, error: gitErrText(r.stderr) };
+  return { success: true };
+});
+
+handle('git:commit', async (message) => {
+  if (!state.vault) return { success: false, error: '未打开笔记库' };
+  return gitCommit(message);
+});
+
+handle('git:push', async () => {
+  const st = await gitStatus();
+  if (!st.isRepo) return { success: false, error: '此文件夹还不是 Git 仓库' };
+  if (!st.remote) return { success: false, error: '尚未配置远程仓库（origin）' };
+  return gitPush(st);
+});
+
+handle('git:pull', async () => {
+  const st = await gitStatus();
+  if (!st.isRepo) return { success: false, error: '此文件夹还不是 Git 仓库' };
+  if (!st.remote) return { success: false, error: '尚未配置远程仓库（origin）' };
+  // rebase + autostash：本地未提交改动先暂存，拉完再放回来，多端同步最省心
+  const r = await gitRun(['pull', '--rebase', '--autostash'], { timeout: GIT_NET_TIMEOUT });
+  if (r.code !== 0) return { success: false, error: gitErrText(r.stderr) };
+  return { success: true, output: (r.stdout || r.stderr).trim().slice(-400) };
+});
+
+handle('git:set-remote', async (url) => {
+  if (!state.vault) return { success: false, error: '未打开笔记库' };
+  const u = String(url || '').trim();
+  if (!u || !/^(https?|ssh|git):\/\/|^[\w.-]+@[\w.-]+:/i.test(u)) {
+    return { success: false, error: '远程地址格式不对，例如 https://github.com/you/notes.git 或 git@github.com:you/notes.git' };
+  }
+  const exists = await gitRun(['remote', 'get-url', 'origin']);
+  const r = exists.code === 0
+    ? await gitRun(['remote', 'set-url', 'origin', u])
+    : await gitRun(['remote', 'add', 'origin', u]);
+  if (r.code !== 0) return { success: false, error: gitErrText(r.stderr) };
+  return { success: true };
+});
+
+// 自动备份：有改动就提交；配了远程就顺手推送。没有改动时安静返回。
+handle('git:auto-backup', async () => {
+  const st = await gitStatus();
+  if (!st.isRepo) return { success: false, error: 'not-repo' };
+  const commit = await gitCommit(`自动备份 ${new Date().toLocaleString('zh-CN', { hour12: false })}`);
+  if (!commit.success) return { success: false, error: commit.error };
+  const committed = !commit.nothing;
+  if (!st.remote) return { success: true, committed, pushed: false, branch: st.branch };
+  const push = await gitPush(st);
+  return {
+    success: true,
+    committed,
+    pushed: push.success,
+    branch: st.branch,
+    error: push.success ? '' : push.error,
+  };
 });
 
 // ─── AI 助手 ────────────────────────────────────────────

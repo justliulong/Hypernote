@@ -2,7 +2,7 @@
   "name": "hypernote",
   "productName": "Hypernote",
   "desktopName": "app.hypernote",
-  "version": "1.1.0",
+  "version": "1.2.2",
   "description": "Folder-based notes in HTML, with live preview and full JavaScript support",
   "main": "main.js",
   "scripts": {
@@ -51,6 +51,7 @@
     "electron-builder": "^26.0.0"
   },
   "dependencies": {
+    "marked": "^18.3.0",
     "monaco-editor": "^0.52.2"
   },
   "build": {
@@ -66,6 +67,7 @@
       "preload.js",
       "src/**/*",
       "node_modules/monaco-editor/min/**/*",
+      "node_modules/marked/**/*",
       "!**/*.md",
       "!**/.gitignore",
       "!**/.npmrc"

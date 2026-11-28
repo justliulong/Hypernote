@@ -9,6 +9,8 @@
 const ICONS = {
   /* 导航 / 结构 */
   'chevron-right':   '<path d="m9 18 6-6-6-6"/>',
+  'chevron-up':      '<path d="m18 15-6-6-6 6"/>',
+  'chevron-down':    '<path d="m6 9 6 6 6-6"/>',
   'chevrons-up-down':'<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>',
   'panel-left':      '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>',
   'menu':            '<path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/>',
@@ -63,6 +65,9 @@ const ICONS = {
   'info':            '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
 
   /* 扩展功能 */
+  'git':             '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+  'upload-cloud':    '<path d="M4.6 16.9A5 5 0 0 1 6.6 7.7a6 6 0 0 1 11.5 1.6 4.5 4.5 0 0 1 .5 8.9"/><path d="m12 13 4 4"/><path d="M12 17V3"/><path d="m8 13 4 4"/>',
+  'download-cloud':  '<path d="M4.6 16.9A5 5 0 0 1 6.6 7.7a6 6 0 0 1 11.5 1.6 4.5 4.5 0 0 1 .5 8.9"/><path d="M12 12v9"/><path d="m8 17 4 4 4-4"/>',
   'history':         '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
   'file-down':       '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/>',
   'file-output':     '<path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M4 7V4a2 2 0 0 1 2-2 2 2 0 0 0-2 2"/><path d="M4.063 20.999a2 2 0 0 0 2 1L18 22a2 2 0 0 0 2-2V7l-5-5H6"/><path d="m5 11-3 3"/><path d="m5 17-3-3h10"/>',

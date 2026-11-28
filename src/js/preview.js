@@ -51,6 +51,7 @@ const Preview = {
     $('#btn-preview-sync')?.addEventListener('click', () => this.toggleSyncScroll());
     $('#btn-preview-jump')?.addEventListener('click', () => this.setJumpMode(!this.jumpMode));
     $('#btn-preview-live')?.addEventListener('click', () => this.toggleLivePreview());
+    $('#btn-preview-find')?.addEventListener('click', () => this.openFind());
 
     this.syncScroll = App.prefs.syncScroll !== false;
     this.updateControls();
@@ -60,7 +61,8 @@ const Preview = {
 
   /* ─── 目标切换 ───────────────────────────────────────── */
   async setTarget(rel) {
-    if (!rel || !PathUtil.isHtml(rel)) { this.clear(); return; }
+    // html 与 md 都走预览（md 由 notes:// 协议实时转换渲染），其余类型清空
+    if (!rel || (!PathUtil.isHtml(rel) && PathUtil.ext(rel) !== 'md')) { this.clear(); return; }
     const changed = this.target !== rel;
     this.target = rel;
     this.updateLabel();
@@ -88,6 +90,7 @@ const Preview = {
     this._seq++;
     this._frameReady = false;
     this._rendered = null;
+    this._pendingScroll = null;
     clearTimeout(this._updateTimer);
     clearTimeout(this._cursorTimer);
     this.jumpMode = false;
@@ -271,9 +274,21 @@ const Preview = {
     if (!this.target) return;
     this._frameReady = true;
     this.postToFrame({ type: 'jump-mode', on: this.jumpMode });
-    if (this._linked()) {
+    if (this._pendingScroll) {
+      // 内容重载后补发定位（搜索结果 / 大纲跳转时目标可能还没加载完）
+      const { line, at } = this._pendingScroll;
+      this._pendingScroll = null;
+      if (Date.now() - at < 5000) {
+        this.postToFrame({ type: 'sync-scroll', line });
+        this.postToFrame({ type: 'flash-source', line });
+      }
+    } else if (this._linked()) {
       const line = Editor.getTopVisibleLine();
       if (line) this.postToFrame({ type: 'sync-scroll', line });
+    }
+    // 查找栏开着时，新内容加载完从头重找一次（旧的选中态已随 reload 消失）
+    if (this.findBar && !this.findBar.classList.contains('hidden') && this.findInput.value.trim()) {
+      this.findSubmit({ reset: true });
     }
     this.maybeShowHint();
   },
@@ -386,10 +401,76 @@ const Preview = {
 
   /** 切换布局 / 模式后重新对齐一次 */
   onLayoutChanged() {
+    // 定位模式只在分屏下有意义，切走布局时自动退出
+    if (App.mode !== 'split' && this.jumpMode) this.setJumpMode(false);
     if (App.mode === 'split') this.maybeShowHint();
     if (!this._linked()) return;
     const line = Editor.getTopVisibleLine();
     if (line) this.postToFrame({ type: 'sync-scroll', line });
+  },
+
+  /**
+   * 把预览滚动到指定源码行（仅预览模式下的搜索定位 / 大纲跳转用）。
+   * iframe 还没就绪时记下目标，等加载完成后由 onFrameLoad 补发。
+   */
+  scrollToLine(line) {
+    line = Number(line) || 0;
+    if (!line || !this.target) return;
+    if (this._frameReady) {
+      // 已经就绪：立即定位，不要留下待处理目标（否则下次刷新会误跳回旧位置）
+      this._pendingScroll = null;
+      this.postToFrame({ type: 'sync-scroll', line });
+      this.postToFrame({ type: 'flash-source', line });
+    } else {
+      // 正在重载：记下来，等 iframe 加载完由 onFrameLoad 补发
+      this._pendingScroll = { line, at: Date.now() };
+    }
+  },
+
+  /* ─── 预览页内查找（Ctrl+F / 预览栏按钮） ───────────── */
+  openFind() {
+    if (!this.target) { Toast.info('先打开一篇笔记再查找'); return; }
+    if (!this.findBar) this.buildFindBar();
+    this.findBar.classList.remove('hidden');
+    this.findInput.focus();
+    this.findInput.select();
+    // 重开时沿用上次关键词，从头找第一处
+    if (this.findInput.value.trim()) this.findSubmit({ reset: true });
+  },
+
+  buildFindBar() {
+    this.findInput = el('input', {
+      type: 'text',
+      placeholder: '在页面中查找…',
+      spellcheck: 'false',
+      oninput: () => this.findSubmit({ reset: true }),
+      onkeydown: (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') { e.preventDefault(); this.findSubmit({ backward: e.shiftKey }); }
+        else if (e.key === 'Escape') { e.preventDefault(); this.closeFind(); }
+      },
+    });
+    this.findCount = el('span', { class: 'find-count' });
+    this.findBar = el('div', { class: 'find-bar hidden' }, [
+      this.findInput,
+      this.findCount,
+      el('button', { class: 'icon-btn', title: '上一处 (Shift+Enter)', onclick: () => this.findSubmit({ backward: true }) }, [Icons.el('chevron-up')]),
+      el('button', { class: 'icon-btn', title: '下一处 (Enter)', onclick: () => this.findSubmit({}) }, [Icons.el('chevron-down')]),
+      el('button', { class: 'icon-btn', title: '关闭 (Esc)', onclick: () => this.closeFind() }, [Icons.el('x')]),
+    ]);
+    this.frame.parentElement.appendChild(this.findBar);
+  },
+
+  findSubmit({ backward = false, reset = false } = {}) {
+    const q = this.findInput?.value.trim() || '';
+    if (!this._frameReady) return;   // iframe 重载中：加载完成后 onFrameLoad 会自动重找
+    this.postToFrame({ type: 'find', query: q, backward, reset });
+  },
+
+  closeFind() {
+    this.findBar?.classList.add('hidden');
+    this.postToFrame({ type: 'find-clear' });
+    this.findInput?.blur();
   },
 
   /** 预览里点了元素 → 跳到对应源码 */
@@ -410,6 +491,8 @@ const Preview = {
     if (!active) return;
 
     if (this.jumpMode) this.setJumpMode(false);
+    // 仅预览模式下定位：切回分屏展示源码（隐藏的编辑器无法定位）
+    if (App.mode === 'preview') App.setMode('split');
     Editor.revealLine(line, end || null);
     this.postToFrame({ type: 'flash-source', line });
     Status.setMessage(`已定位到第 ${line} 行`);
@@ -482,6 +565,20 @@ const Preview = {
     if (data.type === 'jump-mode') {
       // 预览里按 Esc 退出定位模式
       if (!data.on) this.setJumpMode(false);
+      return;
+    }
+
+    if (data.type === 'find-result') {
+      const q = this.findInput?.value.trim() || '';
+      if (!this.findCount) return;
+      this.findCount.textContent = !q ? '' : (data.count ? `${data.index || 0}/${data.count}` : '无结果');
+      this.findCount.classList.toggle('none', !!q && !data.count);
+      return;
+    }
+
+    if (data.type === 'request-find') {
+      // 用户在预览页面里按了 Ctrl+F —— 打开宿主侧的查找栏
+      this.openFind();
       return;
     }
 

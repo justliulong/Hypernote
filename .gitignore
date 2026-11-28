@@ -31,3 +31,9 @@ npm-debug.log*
 .env.local
 
 # 注意：build/ 要提交 —— electron-builder 打包时需要里面的图标
+
+# 本地工作工具的数据目录
+/.workbuddy/
+
+# 本地开发调试工具
+/.dev-mock/

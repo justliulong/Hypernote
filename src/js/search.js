@@ -49,7 +49,7 @@ const Search = {
     if (next) {
       // 没有笔记库就没法搜
       if (!App.vaultPath) { Toast.warn('先打开一个笔记文件夹'); return; }
-      App.setMode(App.mode === 'preview' ? 'split' : App.mode);  // 搜索要能看到侧栏
+      // 侧栏在任何布局下都可见，仅预览模式同样可以直接搜索并定位到预览位置
       this.wrap.classList.remove('hidden');
       this.input.focus();
       this.input.select();
@@ -210,8 +210,10 @@ const Search = {
       snippet.innerHTML = this.highlight(item.snippet, this.query);
 
       const open = () => {
-        App.openFile(item.path, { line: item.line || null });
-        this.toggle(false);
+        // 仅预览模式下点搜索结果：留在预览里，直接滚动到命中位置
+        const keepPreview = App.mode === 'preview';
+        App.openFile(item.path, { line: item.line || null, keepPreview });
+        if (!keepPreview) this.toggle(false);
       };
       fileRow.addEventListener('click', open);
       snippet.addEventListener('click', open);

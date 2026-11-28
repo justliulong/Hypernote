@@ -71,6 +71,15 @@ contextBridge.exposeInMainWorld('notesAPI', {
   // ── 搜索 ──
   search: invoke('search:query'),
 
+  // ── Git 同步 ──
+  gitStatus: invoke('git:status'),
+  gitInit: invoke('git:init'),
+  gitCommit: invoke('git:commit'),
+  gitPush: invoke('git:push'),
+  gitPull: invoke('git:pull'),
+  gitSetRemote: invoke('git:set-remote'),
+  gitAutoBackup: invoke('git:auto-backup'),
+
   // ── 预览 ──
   setLivePreview: invoke('preview:set-live'),
   clearLivePreview: invoke('preview:clear-live'),
