@@ -1,6 +1,6 @@
 pkgbase = hypernote-bin
 	pkgdesc = Folder-based notes in HTML, with live preview and full JavaScript support
-	pkgver = 1.1.0
+	pkgver = 1.2.2
 	pkgrel = 1
 	url = https://github.com/justliulong/Hypernote
 	arch = x86_64
@@ -26,9 +26,9 @@ pkgbase = hypernote-bin
 	conflicts = hypernote
 	options = !strip
 	options = !debug
-	source = hypernote-bin-1.1.0.deb::https://github.com/justliulong/Hypernote/releases/download/v1.1.0/Hypernote-1.1.0-amd64.deb
+	source = hypernote-bin-1.2.2.deb::https://github.com/justliulong/Hypernote/releases/download/v1.2.2/Hypernote-1.2.2-amd64.deb
 	source = LICENSE
-	sha256sums = b0c784e9643fca364c697cd4522eb212f255570343ebbb9bb800a528de63725d
+	sha256sums = fb3c5ae14cb5cf118d7e4958d6f9c64dd8a183ae230e361d150448b9e4404e12
 	sha256sums = 080e474517e1d125b003be32c21fac5419b77727c849d4590ddef0b4abf5d7d5
 
 pkgname = hypernote-bin
