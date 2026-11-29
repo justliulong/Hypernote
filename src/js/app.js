@@ -448,6 +448,15 @@ const App = {
     return true;
   },
 
+  /** 图片文件：不进文本编辑器（二进制读成文本只会是乱码），走查看器 + 预览展示 */
+  async openImageFile(rel) {
+    if (!rel) return;
+    if (Tabs.has(rel)) { Tabs.setActive(rel); return; }
+    const wasMaximized = this.mode === 'preview';
+    await Tabs.add(rel);   // activateFile：空的 Monaco 模型（已 markSaved）+ 图片查看器 + 预览包装页
+    if (wasMaximized) this.setMode('preview');
+  },
+
   /* ═══ 打开 / 激活文件 ════════════════════════════════ */
   /**
    * 打开一篇笔记。keepPreview 为 true 时（如仅预览模式下的搜索定位），
@@ -455,6 +464,8 @@ const App = {
    */
   async openFile(rel, { line = null, endLine = null, keepPreview = false } = {}) {
     if (!rel) return;
+    // 图片文件：不进文本编辑器（二进制读成文本只会是乱码），走查看器
+    if (PathUtil.isImage(rel)) return this.openImageFile(rel);
 
     if (Tabs.has(rel)) {
       Tabs.setActive(rel);
@@ -488,12 +499,43 @@ const App = {
   activateFile(rel) {
     this.hideWelcome();
     Editor.setActiveModel(rel, this.savedContent.get(rel) ?? '');
+    // 图片标签：编辑区被查看器覆盖，空的 Monaco 模型不会产生未保存状态
+    if (PathUtil.isImage(rel)) Editor.markSaved(rel);
     Preview.setTarget(rel);
     FileTree.setActive(rel);
     Status.setFile(rel);
     Tabs.markDirty(rel);
     this.updateWindowTitle();
     this.pushRecent(rel);
+    if (PathUtil.isImage(rel)) this.showImageViewer(rel);
+    else this.hideImageViewer();
+  },
+
+  /* ═══ 图片查看器（编辑区叠层） ═══════════════════════ */
+  showImageViewer(rel) {
+    const v = $('#image-viewer');
+    if (!v) return;
+    const url = `${window.notesAPI.previewOrigin}/${rel.split('/').map(encodeURIComponent).join('/')}`;
+    const img = el('img', { src: url, alt: '' });
+    const dims = el('span', { class: 'iv-dims' });
+    img.addEventListener('load', () => { dims.textContent = `${img.naturalWidth} × ${img.naturalHeight} px`; });
+    img.addEventListener('error', () => { dims.textContent = '（无法加载图片）'; });
+    const dir = PathUtil.dir(rel);
+    v.replaceChildren(
+      img,
+      el('div', { class: 'iv-cap' }, [
+        el('b', { text: PathUtil.base(rel) }),
+        dir ? el('span', { text: ` — ${dir}/` }) : null,
+        el('span', { class: 'mono', text: '' }),
+        dims,
+      ]),
+      el('p', { class: 'iv-hint', text: '图片是普通文件：编辑请用外部图像工具，文件树右键可定位到所在目录' }),
+    );
+    v.classList.remove('hidden');
+  },
+
+  hideImageViewer() {
+    $('#image-viewer')?.classList.add('hidden');
   },
 
   /* ═══ 最近打开 ═══════════════════════════════════════ */
@@ -519,6 +561,7 @@ const App = {
     if (Tabs.tabs.length && !force) { welcome.classList.add('hidden'); return; }
     if (Tabs.tabs.length) return;
     welcome.classList.remove('hidden');
+    this.hideImageViewer();
     Preview.clear();
     Status.clearFile();
     this.updateWindowTitle();

@@ -61,12 +61,26 @@ const Preview = {
 
   /* ─── 目标切换 ───────────────────────────────────────── */
   async setTarget(rel) {
-    // html 与 md 都走预览（md 由 notes:// 协议实时转换渲染），其余类型清空
-    if (!rel || (!PathUtil.isHtml(rel) && PathUtil.ext(rel) !== 'md')) { this.clear(); return; }
+    const ext = rel ? PathUtil.ext(rel) : '';
+    const isMd = ext === 'md';
+    const isImg = rel ? PathUtil.isImage(rel) : false;
+    const isSvg = ext === 'svg';
+    // html 与 md 走预览（md 由 notes:// 协议实时转换渲染）；图片 / svg 走包装页；其余清空
+    if (!rel || (!PathUtil.isHtml(rel) && !isMd && !isImg && !isSvg)) { this.clear(); return; }
     const changed = this.target !== rel;
     this.target = rel;
     this.updateLabel();
     this.updateDetachButton();
+    if (isImg || isSvg) {
+      if (changed || !this.frame.src.includes(encodeURIComponent(`${window.notesAPI.previewOrigin}/${rel}`))) {
+        this._frameReady = false;
+        this.frame.src = this.imageDocUrl(rel);
+      }
+      // clear() 会隐藏 frame 并显示空状态——与 reload() 一样恢复
+      this.frame.classList.remove('hidden');
+      this.emptyNode?.classList.add('hidden');
+      return;
+    }
     const content = Editor.getValue(rel) ?? '';
     this.checkExternalResources(content);
     await this.pushBuffer();
@@ -74,6 +88,28 @@ const Preview = {
       this._rendered = null;
       this.reload();
     }
+  },
+
+  /** 图片 / svg 的预览包装页：居中大图 + 文件名 + 像素尺寸 */
+  imageDocUrl(rel) {
+    const url = `${window.notesAPI.previewOrigin}/${rel.split('/').map(encodeURIComponent).join('/')}`;
+    const name = PathUtil.base(rel);
+    const dir = PathUtil.dir(rel);
+    const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+      html,body{margin:0;height:100%}
+      body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#eef1f6;font-family:system-ui,'Noto Sans CJK SC','PingFang SC','Microsoft YaHei',sans-serif}
+      img{max-width:88%;max-height:78%;border-radius:8px;box-shadow:0 6px 28px rgba(15,23,42,.16);background:#fff}
+      .cap{color:#5b6472;font-size:13px;text-align:center;line-height:1.6}
+    </style></head><body>
+    <img id="pv-img" src="${url}" alt="">
+    <div class="cap">${escapeHtml(name)}${dir ? ' — ' + escapeHtml(dir) : ''} · <span id="pv-dims"></span></div>
+    <script>
+      var i = document.getElementById('pv-img');
+      i.onload = function(){ document.getElementById('pv-dims').textContent = i.naturalWidth + ' × ' + i.naturalHeight; };
+      i.onerror = function(){ document.getElementById('pv-dims').textContent = '（无法加载图片）'; };
+    </script>
+    </body></html>`;
+    return 'data:text/html;charset=utf-8,' + encodeURIComponent(html);
   },
 
   updateLabel() {
@@ -109,6 +145,7 @@ const Preview = {
   /** 把编辑器当前内容推给主进程（预览读到的是未保存的实时内容） */
   async pushBuffer() {
     if (!this.target) return;
+    if (PathUtil.isImage(this.target)) return;   // 图片走查看器/包装页，没有文本缓冲
     const content = Editor.getValue(this.target) ?? '';
     await window.notesAPI.setLivePreview(this.target, content);
   },
@@ -430,6 +467,7 @@ const Preview = {
   /* ─── 预览页内查找（Ctrl+F / 预览栏按钮） ───────────── */
   openFind() {
     if (!this.target) { Toast.info('先打开一篇笔记再查找'); return; }
+    if (PathUtil.isImage(this.target)) { Toast.info('图片没有文字内容，不需要查找'); return; }
     if (!this.findBar) this.buildFindBar();
     this.findBar.classList.remove('hidden');
     this.findInput.focus();

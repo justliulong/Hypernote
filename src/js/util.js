@@ -85,6 +85,8 @@ const PathUtil = {
   },
   /** 是否 HTML */
   isHtml(p) { return /\.html?$/i.test(p); },
+  /** 是否图片文件（点开走查看器而不是文本编辑器） */
+  isImage(p) { return /\.(png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i.test(p); },
   /** 相对路径 → notes:// 预览地址 */
   toPreviewUrl(rel) {
     return `${window.notesAPI.previewOrigin}/${rel.split('/').map(encodeURIComponent).join('/')}`;

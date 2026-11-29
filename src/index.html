@@ -6,7 +6,7 @@
     default-src 'self' data: blob:;
     script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:;
     style-src 'self' 'unsafe-inline' data:;
-    img-src 'self' data: blob: file: https: http:;
+    img-src 'self' data: blob: file: https: http: notes:;
     font-src 'self' data:;
     worker-src 'self' data: blob:;
     frame-src notes: data: blob:;
@@ -137,6 +137,9 @@
           <!-- 编辑器 -->
           <section class="pane pane-editor" id="pane-editor">
             <div class="editor-host" id="editor-host"></div>
+
+            <!-- 图片查看器叠层：激活标签是图片时覆盖编辑器 -->
+            <div class="image-viewer hidden" id="image-viewer"></div>
 
             <div class="welcome" id="welcome">
               <div class="welcome-inner">

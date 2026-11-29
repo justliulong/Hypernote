@@ -955,6 +955,41 @@ body[data-mode='preview'] .welcome { display: none; }
   background: rgba(223, 142, 29, 0.08);
 }
 
+/* ─── 图片查看器（编辑区叠层） ──────────────────────── */
+.image-viewer {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: var(--bg-editor);
+  overflow: auto;
+  padding: var(--sp-7);
+}
+.image-viewer.hidden { display: none; }
+.image-viewer img {
+  max-width: min(88%, 920px);
+  max-height: 70%;
+  border-radius: 8px;
+  box-shadow: var(--shadow-lg);
+  background: #ffffff;
+}
+.image-viewer .iv-cap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.image-viewer .iv-cap b { color: var(--text-dim); font-weight: 600; }
+.image-viewer .iv-dims { font-family: var(--font-mono); font-size: var(--fs-xs); }
+.image-viewer .iv-hint { margin: 0; font-size: var(--fs-xs); color: var(--text-faint); }
+
 /* ─── 预览页内查找栏 ────────────────────────────────── */
 .find-bar {
   position: absolute;

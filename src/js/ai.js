@@ -312,6 +312,7 @@ const AI = {
 
   /** 当前发给 AI 的上下文；无笔记打开返回 null */
   getContext() {
+    if (Tabs.activePath && PathUtil.isImage(Tabs.activePath)) return null;   // 图片没有文本上下文
     const rel = Tabs.activePath;
     if (!rel) return null;
     const codeFence = (t) => `\`\`\`html\n${t}\n\`\`\``;

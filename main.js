@@ -572,8 +572,10 @@ function registerProtocol() {
     const hit = resolveVaultPath(request.url);
     if (!hit) return new Response('Not found', { status: 404 });
 
-    // 正在预览的文件 → 返回内存中的实时缓冲（含未保存修改）
-    if (state.liveFile && hit.rel === state.liveFile && state.liveContent !== null) {
+    // 正在预览的文件 → 返回内存中的实时缓冲（含未保存修改）。仅限文本类：
+    // 图片等二进制文件永远走磁盘字节流，避免被 utf-8 缓冲污染
+    if (state.liveFile && hit.rel === state.liveFile && state.liveContent !== null
+        && /\.(html?|md)$/i.test(hit.rel)) {
       // html / md 都注入 data-notes-line 标注与 helper，预览里能反查源码行号
       const body = noteBodyFor(hit.rel, state.liveContent);
       return new Response(body, {
