@@ -79,6 +79,7 @@ contextBridge.exposeInMainWorld('notesAPI', {
   gitPull: invoke('git:pull'),
   gitSetRemote: invoke('git:set-remote'),
   gitAutoBackup: invoke('git:auto-backup'),
+  gitAlignBranch: invoke('git:align-branch'),
 
   // ── 预览 ──
   setLivePreview: invoke('preview:set-live'),

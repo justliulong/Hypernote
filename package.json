@@ -2,7 +2,7 @@
   "name": "hypernote",
   "productName": "Hypernote",
   "desktopName": "app.hypernote",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Folder-based notes in HTML, with live preview and full JavaScript support",
   "main": "main.js",
   "scripts": {

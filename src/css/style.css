@@ -939,6 +939,22 @@ body[data-mode='preview'] .welcome { display: none; }
   color: var(--text-faint);
 }
 
+/* Git 面板的分支对齐提示条 */
+.git-align {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border: 1px solid rgba(249, 226, 175, 0.45);
+  background: rgba(249, 226, 175, 0.08);
+  border-radius: 8px;
+}
+[data-theme='light'] .git-align {
+  border-color: rgba(223, 142, 29, 0.4);
+  background: rgba(223, 142, 29, 0.08);
+}
+
 /* ─── 预览页内查找栏 ────────────────────────────────── */
 .find-bar {
   position: absolute;

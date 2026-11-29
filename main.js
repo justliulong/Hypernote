@@ -1169,13 +1169,27 @@ async function gitStatus() {
     if (Number.isFinite(a) && Number.isFinite(b)) { behind = b; ahead = a; hasUpstream = true; }
   }
 
+  // 远程分支列表：只在本地没有有效跟踪时才去探测（避免每次开面板都联网）
+  let remoteHeads = [];
+  const remoteUrl = remote.code === 0 ? remote.stdout.trim() : '';
+  if (remoteUrl && !hasUpstream) {
+    const heads = await gitRun(['ls-remote', '--heads', remoteUrl], { timeout: GIT_NET_TIMEOUT });
+    if (heads.code === 0) {
+      remoteHeads = heads.stdout.split('\n')
+        .filter((l) => l.includes('refs/heads/'))
+        .map((l) => l.slice(l.indexOf('refs/heads/') + 'refs/heads/'.length))
+        .filter(Boolean);
+    }
+  }
+
   return {
     isRepo: true,
     branch,
-    remote: remote.code === 0 ? remote.stdout.trim() : '',
+    remote: remoteUrl,
     ahead,
     behind,
     hasUpstream,
+    remoteHeads,
     changes,
   };
 }
@@ -1196,6 +1210,15 @@ async function gitPush(known = null) {
   const st = known || await gitStatus();
   // 首推：没有上游分支时直接建立跟踪，不依赖 git 的报错文案（中文/英文 locale 都可靠）
   if (st.isRepo && st.remote && st.branch && st.branch !== 'HEAD' && !st.hasUpstream) {
+    // 本地分支名和远程已有分支对不上（典型：远程把 master 改名成了 main）——
+    // 直接首推会在远程重建一个旧名字的分支，越推越乱。拦下来引导用户去面板对齐。
+    if ((st.remoteHeads || []).length && !st.remoteHeads.includes(st.branch)) {
+      return {
+        success: false,
+        needAlign: st.remoteHeads[0],
+        error: `远程分支是 ${st.remoteHeads.join(' / ')}，本地分支却是 ${st.branch}。请在 Git 面板中「切换对齐」后再推送。`,
+      };
+    }
     const first = await gitRun(['push', '-u', 'origin', st.branch], { timeout: GIT_NET_TIMEOUT });
     if (first.code !== 0) return { success: false, error: gitErrText(first.stderr) };
     return { success: true };
@@ -1208,6 +1231,31 @@ async function gitPush(known = null) {
   if (r.code !== 0) return { success: false, error: gitErrText(r.stderr) };
   return { success: true };
 }
+
+// 本地分支与远程分支对齐（远程改名 / 本地跟踪失效时的一键修复）：
+// 改名本地分支 → 跟踪 origin/<远程分支> → 快进拉齐（有分歧时 rebase + autostash）
+handle('git:align-branch', async (remoteBranch) => {
+  const st = await gitStatus();
+  if (!st.isRepo) return { success: false, error: '此文件夹还不是 Git 仓库' };
+  if (st.branch === 'HEAD') return { success: false, error: '还没有任何提交，先在面板里完成一次提交' };
+  const rb = String(remoteBranch || '').trim();
+  if (!rb || !(st.remoteHeads || []).includes(rb)) {
+    return { success: false, error: `远程不存在 ${rb || '(空)'} 分支` };
+  }
+  const local = st.branch;
+  if (local !== rb) {
+    const r = await gitRun(['branch', '-m', local, rb]);
+    if (r.code !== 0) return { success: false, error: gitErrText(r.stderr) };
+  }
+  const track = await gitRun(['branch', `--set-upstream-to=origin/${rb}`, rb]);
+  if (track.code !== 0) return { success: false, error: gitErrText(track.stderr) };
+  const ff = await gitRun(['merge', '--ff-only', `origin/${rb}`]);
+  if (ff.code !== 0) {
+    const r = await gitRun(['pull', '--rebase', '--autostash'], { timeout: GIT_NET_TIMEOUT });
+    if (r.code !== 0) return { success: false, error: gitErrText(r.stderr) };
+  }
+  return { success: true, branch: rb };
+});
 
 handle('git:status', async () => ({ success: true, ...(await gitStatus()) }));
 

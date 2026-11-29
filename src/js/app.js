@@ -878,7 +878,7 @@ const App = {
     if (res.remote) {
       if (res.ahead) stateText.push(`本地领先 ${res.ahead} 个提交`);
       if (res.behind) stateText.push(`落后远程 ${res.behind} 个提交`);
-      if (!res.ahead && !res.behind) stateText.push('与远程一致');
+      if (res.hasUpstream && !res.ahead && !res.behind) stateText.push('与远程一致');
     } else {
       stateText.push('未配置远程仓库');
     }
@@ -889,6 +889,31 @@ const App = {
       ]),
       el('span', { text: stateText.join(' · ') }),
     ]);
+
+    /* ── 分支对齐提示（远程改名 / 本地跟踪失效） ── */
+    let alignNotice = null;
+    if (res.remote && !res.hasUpstream && (res.remoteHeads || []).length && res.branch !== 'HEAD'
+        && !res.remoteHeads.includes(res.branch)) {
+      const target = res.remoteHeads[0];
+      alignNotice = el('div', { class: 'git-align' }, [
+        el('div', { class: 'setting-info', style: 'flex:1' }, [
+          el('b', { text: `远程分支是 ${res.remoteHeads.join(' / ')}，本地分支却是 ${res.branch}` }),
+          el('span', { text: '一键把本地分支改名为远程分支、重新建立跟踪并拉齐内容，之后提交 / 推送 / 自动备份都会走它' }),
+        ]),
+        el('button', {
+          class: 'btn btn-primary btn-sm',
+          text: `切换到 ${target}`,
+          onclick: async (e) => {
+            e.currentTarget.disabled = true;
+            const r = await window.notesAPI.gitAlignBranch(target);
+            if (!r.success) { Toast.error(`对齐失败：${r.error}`, { timeout: 8000 }); e.currentTarget.disabled = false; return; }
+            Toast.ok(`已切换到 ${r.branch} 分支并与远程对齐`);
+            Modal.closeTop();
+            this.showGit();
+          },
+        }),
+      ]);
+    }
 
     /* ── 改动列表 ── */
     const STATUS_LABEL = { M: '改', A: '增', D: '删', R: '移', C: '复', U: '冲', '??': '新' };
@@ -947,7 +972,11 @@ const App = {
       Status.setMessage('Git：正在推送…');
       const r = await window.notesAPI.gitPush();
       commitPushBtn.disabled = false;
-      if (!r.success) { Toast.error(`推送失败：${r.error}`, { timeout: 8000 }); return; }
+      if (!r.success) {
+        Toast.error(`推送失败：${r.error}`, { timeout: 8000 });
+        if (r.needAlign) { Modal.closeTop(); this.showGit(); }   // 刷新面板，显示「切换对齐」按钮
+        return;
+      }
       Toast.ok('已推送到远程');
       Status.setMessage('Git：已推送');
       Modal.closeTop();
@@ -996,6 +1025,7 @@ const App = {
 
     body.replaceChildren(
       summary,
+      ...(alignNotice ? [alignNotice] : []),
       changesNode,
       el('div', { class: 'setting', style: 'margin-top:12px' }, [msgInput, commitBtn, commitPushBtn, pullBtn]),
       el('div', { class: 'setting' }, [
